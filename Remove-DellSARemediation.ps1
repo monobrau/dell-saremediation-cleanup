@@ -50,7 +50,7 @@ param(
 Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '1.4.2'
+$ScriptVersion = '1.4.3'
 
 if ($env:OS -notlike '*Windows*' -and -not $IsWindows) {
     Write-Output "ERROR: This script supports Windows endpoints only."
@@ -492,6 +492,11 @@ function Test-IsScreenConnectBackupFile {
         if ($meta -match $pattern) {
             return @{ Match = $true; Reason = 'VersionInfo' }
         }
+        # Typical Backup tree is tens/hundreds of thousands of Dell snapshot PEs.
+        # Do not read 256 KB of every Dell-signed file.
+        if ($meta -match '(?i)Dell|PC-Doctor|SupportAssist') {
+            return @{ Match = $false; Reason = '' }
+        }
     }
     catch { }
 
@@ -574,14 +579,15 @@ function Clear-ScreenConnectBackupFiles {
     }
 
     Write-Output ("Scanning: {0}" -f $FolderPath)
-    $files = @(Get-ChildItem -LiteralPath $FolderPath -File -Recurse -Force -ErrorAction SilentlyContinue)
-    Write-Output ("Files enumerated: {0} (PE candidates scanned next; Authenticode skipped for speed)" -f $files.Count)
+    $all = @(Get-ChildItem -LiteralPath $FolderPath -File -Recurse -Force -ErrorAction SilentlyContinue)
+    $files = @($all | Where-Object { $_.Extension -match '(?i)^\.(exe|dll|msi|sys|scr)$' })
+    Write-Output ("Files enumerated: {0} ({1} PE candidates; Dell VersionInfo skipped; Authenticode off)" -f $all.Count, $files.Count)
 
     $matches = New-Object System.Collections.Generic.List[object]
     $i = 0
     foreach ($file in $files) {
         $i++
-        if (($i % 50) -eq 0 -or $i -eq $files.Count) {
+        if (($i % 2000) -eq 0 -or $i -eq $files.Count) {
             Write-Output ("  ... scanned {0}/{1}" -f $i, $files.Count)
         }
         $hit = Test-IsScreenConnectBackupFile -File $file
@@ -1042,14 +1048,15 @@ if ($BackupsOnly) {
                 # Clear-ScreenConnectBackupFiles handles both; stop services only if matches found.
                 # Pre-scan without delete using a nested approach:
                 Write-Output ("Scanning before service stop: {0}" -f $folder)
-                $files = @(Get-ChildItem -LiteralPath $folder -File -Recurse -Force -ErrorAction SilentlyContinue)
-                Write-Output ("Files enumerated: {0}" -f $files.Count)
+                $all = @(Get-ChildItem -LiteralPath $folder -File -Recurse -Force -ErrorAction SilentlyContinue)
+                $files = @($all | Where-Object { $_.Extension -match '(?i)^\.(exe|dll|msi|sys|scr)$' })
+                Write-Output ("Files enumerated: {0} ({1} PE candidates; Dell VersionInfo skipped)" -f $all.Count, $files.Count)
                 $matchCount = 0
                 $i = 0
                 $matchList = New-Object System.Collections.Generic.List[object]
                 foreach ($file in $files) {
                     $i++
-                    if (($i % 50) -eq 0 -or $i -eq $files.Count) {
+                    if (($i % 2000) -eq 0 -or $i -eq $files.Count) {
                         Write-Output ("  ... scanned {0}/{1}" -f $i, $files.Count)
                     }
                     $hit = Test-IsScreenConnectBackupFile -File $file

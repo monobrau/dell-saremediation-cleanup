@@ -94,11 +94,11 @@ Removes ConnectWise ScreenConnect/Control-like files inside `ProgramData\Dell\SA
 
 ```powershell
 #!ps
-#timeout=120000
-#maxlength=100000
+#timeout=3600000
+#maxlength=200000
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repo = 'monobrau/dell-saremediation-cleanup'
-$url = "https://raw.githubusercontent.com/$repo/main/Remove-DellSARemediation.ps1?v=1.4.2"
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-DellSARemediation.ps1?v=1.4.3"
 $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 & ([ScriptBlock]::Create($script)) -Delete -BackupsOnly
 ```
@@ -111,7 +111,7 @@ $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 #maxlength=100000
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repo = 'monobrau/dell-saremediation-cleanup'
-$url = "https://raw.githubusercontent.com/$repo/main/Remove-DellSARemediation.ps1?v=1.4.2"
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-DellSARemediation.ps1?v=1.4.3"
 $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 & ([ScriptBlock]::Create($script)) -Delete
 ```
@@ -124,7 +124,7 @@ $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 #maxlength=100000
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repo = 'monobrau/dell-saremediation-cleanup'
-$url = "https://raw.githubusercontent.com/$repo/main/Remove-DellSARemediation.ps1?v=1.4.2"
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-DellSARemediation.ps1?v=1.4.3"
 $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 & ([ScriptBlock]::Create($script)) -Delete -BlockReinstall
 ```
@@ -137,7 +137,7 @@ $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 #maxlength=100000
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repo = 'monobrau/dell-saremediation-cleanup'
-$url = "https://raw.githubusercontent.com/$repo/main/Remove-DellSARemediation.ps1?v=1.4.2"
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-DellSARemediation.ps1?v=1.4.3"
 $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 & ([ScriptBlock]::Create($script)) -Delete -RemoveSupportAssist
 ```
@@ -148,10 +148,10 @@ $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 #!cmd
 #timeout=180000
 #maxlength=100000
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $url = 'https://raw.githubusercontent.com/monobrau/dell-saremediation-cleanup/main/Remove-DellSARemediation.ps1?v=1.4.2'; $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content; & ([ScriptBlock]::Create($script)) -Delete -BackupsOnly }"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $url = 'https://raw.githubusercontent.com/monobrau/dell-saremediation-cleanup/main/Remove-DellSARemediation.ps1?v=1.4.3'; $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content; & ([ScriptBlock]::Create($script)) -Delete -BackupsOnly }"
 ```
 
-Output should begin with `=== Dell SARemediation Removal v1.4.2 ===`. Backups-only delete shows
+Output should begin with `=== Dell SARemediation Removal v1.4.3 ===`. Backups-only delete shows
 `Mode: BACKUPS-ONLY DELETE`.
 
 ### Dry-run (optional — single-machine validation)
@@ -162,7 +162,7 @@ Output should begin with `=== Dell SARemediation Removal v1.4.2 ===`. Backups-on
 #maxlength=100000
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repo = 'monobrau/dell-saremediation-cleanup'
-$url = "https://raw.githubusercontent.com/$repo/main/Remove-DellSARemediation.ps1?v=1.4.2"
+$url = "https://raw.githubusercontent.com/$repo/main/Remove-DellSARemediation.ps1?v=1.4.3"
 $script = (Invoke-WebRequest -Uri $url -UseBasicParsing).Content
 & ([ScriptBlock]::Create($script)) -BackupsOnly
 ```
@@ -256,8 +256,9 @@ No changes made. Re-run with -Delete to remove matched items.
 
 ## Troubleshooting
 
-- **Command times out in SC:** Increase `#timeout=` (milliseconds). Snapshot folder deletion can take
-  longer on machines with large backup caches — try `180000` or higher.
+- **Command times out in SC:** Increase `#timeout=` (milliseconds). A Backup tree with 100k+ hash-named
+  PEs needs `3600000` (60 min). v1.4.3 skips Dell VersionInfo snapshots and logs progress every 2000
+  files. To wipe the whole Backup folder instead of fingerprinting, use `-ClearAllBackupContent`.
 - **Actions report FAILED:** Confirm the session is elevated (Administrator). ScreenConnect sessions
   running as the logged-in user are not elevated by default.
 - **SARemediation reappears after reboot or Dell Update:** Re-run bulk deployment with `-Delete
