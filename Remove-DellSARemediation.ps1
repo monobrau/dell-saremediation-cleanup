@@ -50,7 +50,7 @@ param(
 Set-StrictMode -Off
 $ErrorActionPreference = 'Stop'
 
-$ScriptVersion = '1.4.3'
+$ScriptVersion = '1.4.4'
 
 if ($env:OS -notlike '*Windows*' -and -not $IsWindows) {
     Write-Output "ERROR: This script supports Windows endpoints only."
@@ -470,46 +470,82 @@ public static extern bool MoveFileEx(string lpExistingFileName, string lpNewFile
     return [DellSa.NativeMethods]::MoveFileEx($Path, $null, 4)
 }
 
+function Test-ConnectWiseText {
+    param([string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $false }
+    foreach ($needle in @(
+            'ScreenConnect', 'Screen Connect',
+            'ConnectWise', 'Connect Wise',
+            'Barely Software', 'ClientSetup.exe'
+        )) {
+        if ($Text.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Get-BackupPeFilePaths {
+    param([string]$FolderPath)
+    $paths = New-Object System.Collections.Generic.List[string]
+    if (-not (Test-Path -LiteralPath $FolderPath)) { return $paths }
+    $peExt = @{
+        '.exe' = $true; '.dll' = $true; '.msi' = $true
+        '.sys' = $true; '.scr' = $true
+    }
+    try {
+        foreach ($p in [System.IO.Directory]::EnumerateFiles($FolderPath, '*', [System.IO.SearchOption]::AllDirectories)) {
+            if ($peExt.ContainsKey([System.IO.Path]::GetExtension($p))) {
+                $paths.Add($p)
+            }
+        }
+    }
+    catch { }
+    $paths
+}
+
 function Test-IsScreenConnectBackupFile {
     param(
-        [System.IO.FileInfo]$File,
+        [Parameter(Mandatory)]
+        [string]$Path,
         [switch]$DeepScan
     )
 
-    # Hash-named Dell copies of PE files only — skip junk quickly.
-    if ($File.Extension -notmatch '(?i)^\.(exe|dll|msi|sys|scr)$') {
+    $ext = [System.IO.Path]::GetExtension($Path)
+    if ($ext -notmatch '(?i)^\.(exe|dll|msi|sys|scr)$') {
         return @{ Match = $false; Reason = '' }
     }
 
-    $pattern = '(?i)Screen\s*Connect|Connect\s*Wise|ConnectWise|Barely\s*Software|ClientSetup\.exe|ScreenConnect\.'
-
+    $hasVersionMeta = $false
     try {
-        $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($File.FullName)
+        $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
         $meta = @(
             $vi.CompanyName, $vi.ProductName, $vi.FileDescription,
             $vi.OriginalFilename, $vi.InternalName
         ) -join '|'
-        if ($meta -match $pattern) {
+        if (Test-ConnectWiseText $meta) {
             return @{ Match = $true; Reason = 'VersionInfo' }
         }
-        # Typical Backup tree is tens/hundreds of thousands of Dell snapshot PEs.
-        # Do not read 256 KB of every Dell-signed file.
-        if ($meta -match '(?i)Dell|PC-Doctor|SupportAssist') {
+        foreach ($part in @($vi.CompanyName, $vi.ProductName, $vi.FileDescription, $vi.OriginalFilename, $vi.InternalName)) {
+            if (-not [string]::IsNullOrWhiteSpace($part)) { $hasVersionMeta = $true; break }
+        }
+        # Snapshot PEs of Dell/Microsoft/etc. already identified — skip the byte peek.
+        if ($hasVersionMeta) {
             return @{ Match = $false; Reason = '' }
         }
     }
     catch { }
 
-    # Small ASCII peek (not Authenticode — that is extremely slow on large Backup trees).
+    # Empty VersionInfo (common on MSI / stripped copies): cheap ASCII needle scan.
     try {
-        $fs = [System.IO.File]::Open($File.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
         try {
-            $len = [Math]::Min(262144, [int64]$fs.Length) # 256 KB
+            $len = [Math]::Min(65536, [int64]$fs.Length)
             if ($len -gt 0) {
                 $buf = New-Object byte[] $len
                 $read = $fs.Read($buf, 0, $buf.Length)
                 $ascii = [System.Text.Encoding]::ASCII.GetString($buf, 0, $read)
-                if ($ascii -match $pattern) {
+                if (Test-ConnectWiseText $ascii) {
                     return @{ Match = $true; Reason = 'EmbeddedString' }
                 }
             }
@@ -522,11 +558,11 @@ function Test-IsScreenConnectBackupFile {
 
     if ($DeepScan) {
         try {
-            $sig = Get-AuthenticodeSignature -FilePath $File.FullName -ErrorAction SilentlyContinue
+            $sig = Get-AuthenticodeSignature -FilePath $Path -ErrorAction SilentlyContinue
             if ($sig -and $sig.SignerCertificate) {
                 $subj = $sig.SignerCertificate.Subject
                 $iss = $sig.SignerCertificate.Issuer
-                if (("$subj|$iss") -match $pattern) {
+                if (Test-ConnectWiseText ("$subj|$iss")) {
                     return @{ Match = $true; Reason = ("Authenticode:{0}" -f $sig.Status) }
                 }
             }
@@ -535,6 +571,42 @@ function Test-IsScreenConnectBackupFile {
     }
 
     return @{ Match = $false; Reason = '' }
+}
+
+function Find-ScreenConnectBackupMatches {
+    param(
+        [string]$FolderPath,
+        [ref]$MatchList
+    )
+
+    $found = New-Object System.Collections.Generic.List[object]
+    $files = @(Get-BackupPeFilePaths -FolderPath $FolderPath)
+    Write-Output ("PE files to scan: {0} (EnumerateFiles; skip VersionInfo-identified non-CW; 64KB IndexOf peek)" -f $files.Count)
+
+    $i = 0
+    foreach ($path in $files) {
+        $i++
+        if (($i % 5000) -eq 0 -or $i -eq $files.Count) {
+            Write-Output ("  ... scanned {0}/{1}" -f $i, $files.Count)
+        }
+        $hit = Test-IsScreenConnectBackupFile -Path $path
+        if ($hit.Match) {
+            [void]$found.Add([pscustomobject]@{
+                    Path   = $path
+                    Name   = [System.IO.Path]::GetFileName($path)
+                    Reason = $hit.Reason
+                })
+            if ($found.Count -le 25) {
+                Write-Output ("  HIT: {0} ({1})" -f [System.IO.Path]::GetFileName($path), $hit.Reason)
+            }
+            elseif ($found.Count -eq 26) {
+                Write-Output '  ... further HIT lines suppressed (full count in summary)'
+            }
+        }
+    }
+
+    Write-Output ("[{0}] ScreenConnect/ConnectWise-like files: {1} of {2}" -f $FolderPath, $found.Count, $files.Count)
+    $MatchList.Value = $found
 }
 
 function Remove-BackupFileTarget {
@@ -579,25 +651,9 @@ function Clear-ScreenConnectBackupFiles {
     }
 
     Write-Output ("Scanning: {0}" -f $FolderPath)
-    $all = @(Get-ChildItem -LiteralPath $FolderPath -File -Recurse -Force -ErrorAction SilentlyContinue)
-    $files = @($all | Where-Object { $_.Extension -match '(?i)^\.(exe|dll|msi|sys|scr)$' })
-    Write-Output ("Files enumerated: {0} ({1} PE candidates; Dell VersionInfo skipped; Authenticode off)" -f $all.Count, $files.Count)
-
-    $matches = New-Object System.Collections.Generic.List[object]
-    $i = 0
-    foreach ($file in $files) {
-        $i++
-        if (($i % 2000) -eq 0 -or $i -eq $files.Count) {
-            Write-Output ("  ... scanned {0}/{1}" -f $i, $files.Count)
-        }
-        $hit = Test-IsScreenConnectBackupFile -File $file
-        if ($hit.Match) {
-            [void]$matches.Add([pscustomobject]@{ File = $file; Reason = $hit.Reason })
-            Write-Output ("  HIT: {0} ({1})" -f $file.Name, $hit.Reason)
-        }
-    }
-
-    Write-Output ("[{0}] ScreenConnect/ConnectWise-like files: {1} of {2}" -f $FolderPath, $matches.Count, $files.Count)
+    $matches = $null
+    Find-ScreenConnectBackupMatches -FolderPath $FolderPath -MatchList ([ref]$matches)
+    if (-not $matches) { $matches = @() }
 
     if ($matches.Count -eq 0) {
         Write-Result -Type 'ScreenConnectBackup' -Status 'NONE' -Path $FolderPath -Detail 'no CW/SC matches in Backup tree'
@@ -606,7 +662,7 @@ function Clear-ScreenConnectBackupFiles {
 
     if (-not $Delete) {
         foreach ($m in $matches) {
-            Write-Result -Type 'ScreenConnectBackup' -Status 'WOULD REMOVE' -Path $m.File.FullName -Detail $m.Reason
+            Write-Result -Type 'ScreenConnectBackup' -Status 'WOULD REMOVE' -Path $m.Path -Detail $m.Reason
             $Stats.Value.WouldClearItems++
         }
         $Stats.Value.WouldClearFolders++
@@ -618,8 +674,8 @@ function Clear-ScreenConnectBackupFiles {
     Start-Sleep -Seconds 1
 
     foreach ($m in $matches) {
-        $status = Remove-BackupFileTarget -Path $m.File.FullName -Stats $Stats
-        Write-Result -Type 'ScreenConnectBackup' -Status $status -Path $m.File.FullName -Detail $m.Reason
+        $status = Remove-BackupFileTarget -Path $m.Path -Stats $Stats
+        Write-Result -Type 'ScreenConnectBackup' -Status $status -Path $m.Path -Detail $m.Reason
     }
 }
 
@@ -1048,27 +1104,12 @@ if ($BackupsOnly) {
                 # Clear-ScreenConnectBackupFiles handles both; stop services only if matches found.
                 # Pre-scan without delete using a nested approach:
                 Write-Output ("Scanning before service stop: {0}" -f $folder)
-                $all = @(Get-ChildItem -LiteralPath $folder -File -Recurse -Force -ErrorAction SilentlyContinue)
-                $files = @($all | Where-Object { $_.Extension -match '(?i)^\.(exe|dll|msi|sys|scr)$' })
-                Write-Output ("Files enumerated: {0} ({1} PE candidates; Dell VersionInfo skipped)" -f $all.Count, $files.Count)
-                $matchCount = 0
-                $i = 0
-                $matchList = New-Object System.Collections.Generic.List[object]
-                foreach ($file in $files) {
-                    $i++
-                    if (($i % 2000) -eq 0 -or $i -eq $files.Count) {
-                        Write-Output ("  ... scanned {0}/{1}" -f $i, $files.Count)
-                    }
-                    $hit = Test-IsScreenConnectBackupFile -File $file
-                    if ($hit.Match) {
-                        $matchCount++
-                        [void]$matchList.Add([pscustomobject]@{ File = $file; Reason = $hit.Reason })
-                        Write-Output ("  HIT: {0} ({1})" -f $file.Name, $hit.Reason)
-                    }
-                }
-                Write-Output ("Matches: {0}" -f $matchCount)
+                $matchList = $null
+                Find-ScreenConnectBackupMatches -FolderPath $folder -MatchList ([ref]$matchList)
+                if (-not $matchList) { $matchList = @() }
+                Write-Output ("Matches: {0}" -f $matchList.Count)
 
-                if ($matchCount -eq 0) {
+                if ($matchList.Count -eq 0) {
                     Write-Result -Type 'ScreenConnectBackup' -Status 'NONE' -Path $folder -Detail 'no CW/SC matches in Backup tree'
                     continue
                 }
@@ -1080,8 +1121,8 @@ if ($BackupsOnly) {
                 Write-Output ''
 
                 foreach ($m in $matchList) {
-                    $status = Remove-BackupFileTarget -Path $m.File.FullName -Stats ([ref]$stats)
-                    Write-Result -Type 'ScreenConnectBackup' -Status $status -Path $m.File.FullName -Detail $m.Reason
+                    $status = Remove-BackupFileTarget -Path $m.Path -Stats ([ref]$stats)
+                    Write-Result -Type 'ScreenConnectBackup' -Status $status -Path $m.Path -Detail $m.Reason
                 }
             }
         }
